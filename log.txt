@@ -1,0 +1,99 @@
+=================================
+
+号码爬虫引擎已就绪
+
+HTTP 服务器运行在 http://localhost:9527
+
+WebSocket 监听在 ws://localhost:9527/websocket
+
+=================================
+
+[同步完成] 设备 864708068723694 全量配置已更新 (包含云端判定: true)
+
+[HTTP 代理] 收到设备转发请求，准备发送至: notifyme-server.wzn556.top
+
+[HTTP 代理] 收到设备转发请求，准备发送至: www.pushplus.plus
+
+[HTTP 代理] 收到设备转发请求，准备发送至: ntfy.sh
+
+[HTTP 代理] 收到设备转发请求，准备发送至: 1px107631bs91.vicp.fun
+
+[🚀 极速转发成功] www.pushplus.plus - 状态码: 200
+
+[🚀 极速转发成功] 1px107631bs91.vicp.fun - 状态码: 200
+
+[🚀 极速转发成功] ntfy.sh - 状态码: 200
+
+[🚀 极速转发成功] notifyme-server.wzn556.top - 状态码: 200
+
+[事件处理] 收到设备原始事件上报 - IMEI: 864708068723694, 事件类型: sms
+
+[引擎启动] 任务ID: 100426323 | 即将分发至 5 个渠道
+
+[推送尝试 1/2] -> https://notifyme-server.wzn556.top
+
+收到新短信并已保存 - IMEI: 864708068723694
+
+==> /root/.pm2/logs/air724ug-panel-error.log <==
+
+[⚠️ 推送异常] -> https://notifyme-server.wzn556.top | 状态码: 400 - 尝试重推
+
+==> /root/.pm2/logs/air724ug-panel-out.log <==
+
+[推送尝试 2/2] -> https://notifyme-server.wzn556.top
+
+==> /root/.pm2/logs/air724ug-panel-error.log <==
+
+[⚠️ 推送异常] -> https://notifyme-server.wzn556.top | 状态码: 400 - 尝试重推
+
+==> /root/.pm2/logs/air724ug-panel-out.log <==
+
+[ACK 下发] 已告知设备端: https://notifyme-server.wzn556.top 结果: 彻底失败，交由设备兜底
+
+[推送尝试 1/2] -> https://notifyme-server.wzn556.top
+
+==> /root/.pm2/logs/air724ug-panel-error.log <==
+
+[⚠️ 推送异常] -> https://notifyme-server.wzn556.top | 状态码: 400 - 尝试重推
+
+==> /root/.pm2/logs/air724ug-panel-out.log <==
+
+[推送尝试 2/2] -> https://notifyme-server.wzn556.top
+
+==> /root/.pm2/logs/air724ug-panel-error.log <==
+
+[⚠️ 推送异常] -> https://notifyme-server.wzn556.top | 状态码: 400 - 尝试重推
+
+==> /root/.pm2/logs/air724ug-panel-out.log <==
+
+[ACK 下发] 已告知设备端: https://notifyme-server.wzn556.top 结果: 彻底失败，交由设备兜底
+
+[推送尝试 1/2] -> http://www.pushplus.plus/send
+
+[✅ 推送成功] -> http://www.pushplus.plus/send | 状态码: 200
+
+[ACK 下发] 已告知设备端: http://www.pushplus.plus/send 结果: 成功
+
+[推送尝试 1/2] -> http://ntfy.sh/philser
+
+==> /root/.pm2/logs/air724ug-panel-error.log <==
+
+[❌ 网络错误] -> http://ntfy.sh/philser | 报错: fetch failed
+
+==> /root/.pm2/logs/air724ug-panel-out.log <==
+
+[推送尝试 2/2] -> http://ntfy.sh/philser
+
+==> /root/.pm2/logs/air724ug-panel-error.log <==
+
+[❌ 网络错误] -> http://ntfy.sh/philser | 报错: fetch failed
+
+==> /root/.pm2/logs/air724ug-panel-out.log <==
+
+[ACK 下发] 已告知设备端: http://ntfy.sh/philser 结果: 彻底失败，交由设备兜底
+
+[推送尝试 1/2] -> http://1px107631bs91.vicp.fun:40266/message
+
+[✅ 推送成功] -> http://1px107631bs91.vicp.fun:40266/message | 状态码: 200
+
+[ACK 下发] 已告知设备端: http://1px107631bs91.vicp.fun:40266/message?token=A3E-vJKVAH4Wg.w 结果: 成功
