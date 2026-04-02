@@ -30,21 +30,31 @@ end
 
 --- 添加一条历史来电记录（极限优化：采用异步任务处理）
 function add(caller_number, action_str)
-    sys.taskInit(function()
-        caller_number = type(caller_number) == "string" and caller_number or "未知号码"
-        action_str = type(action_str) == "string" and action_str or "未知动作"
-        
-        -- 获取当前插入的本机号码
-        local current_phone = util_mobile.getNumber() or "未知本机号码"
-        
-        -- 生成时间戳和前端匹配的时间格式
-        local time_val = os.time()
-        local date = os.date("*t", time_val)
-        local time_str = string.format("%02d/%02d/%02d,%02d:%02d:%02d", date.year%100, date.month, date.day, date.hour, date.min, date.sec)
-        
-        -- 生成唯一ID
-        local record_id = tostring(time_val) .. "_" .. tostring(math.random(1000, 9999))
+    caller_number = type(caller_number) == "string" and caller_number or "未知号码"
+    action_str = type(action_str) == "string" and action_str or "未知动作"
+    
+    local current_phone = util_mobile.getNumber() or "未知本机号码"
+    
+    local time_val = os.time()
+    local date = os.date("*t", time_val)
+    local time_str = string.format("%02d/%02d/%02d,%02d:%02d:%02d", date.year%100, date.month, date.day, date.hour, date.min, date.sec)
+    local record_id = tostring(time_val) .. "_" .. tostring(math.random(1000, 9999))
 
+    -- ==== 极致优化 2：来电记录同样脱离协程，主线程极速直发 ====
+    if config.WEBSOCKET_URL then
+        local payload = {
+            type = "call_report",
+            record_id = record_id,
+            imei = misc.getImei(),
+            receiver = current_phone,
+            caller = caller_number,
+            action = action_str,
+            time = time_str
+        }
+        sys.publish("WEBSOCKET_SEND", _G.json.encode(payload))
+    end
+
+    sys.taskInit(function()
         local call_obj = {
             record_id = record_id,
             receiver = current_phone, -- 绑定当前手机号
@@ -67,20 +77,6 @@ function add(caller_number, action_str)
                 end
             end
             if not removed then t_remove(history_list, #history_list) end
-        end
-
-        -- 推送至服务器 (使用 _G.json，不再引发 require 报错)
-        if config.WEBSOCKET_URL then
-            local payload = {
-                type = "call_report",
-                record_id = record_id,
-                imei = misc.getImei(),
-                receiver = current_phone,
-                caller = caller_number,
-                action = action_str,
-                time = time_str
-            }
-            sys.publish("WEBSOCKET_SEND", _G.json.encode(payload))
         end
     end)
 end

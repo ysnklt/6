@@ -178,19 +178,50 @@ if (fs.existsSync(DATA_FILE)) {
   }
 }
 
-// 4. 定义一个通用的保存数据的函数
+// 4. 定义一个通用的【异步非阻塞】保存数据的函数，并增加写入锁防止高并发下数据错乱
+let isWriting = false;
+let needsWriteAgain = false;
+
 function saveData() {
-  try {
-    // null, 2 是为了让写入的 JSON 文件有缩进，方便人类阅读
-    fs.writeFileSync(DATA_FILE, JSON.stringify(deviceData, null, 2), "utf8");
-  } catch (error) {
-    console.error("保存数据到本地失败:", error);
+  // 如果上一个写入操作还未完成，就标记一下，然后直接返回
+  // 这样可以有效合并高频的写入请求，防止事件堆积
+  if (isWriting) {
+    needsWriteAgain = true;
+    return;
   }
+
+  isWriting = true;
+  const dataToWrite = JSON.stringify(deviceData, null, 2);
+
+  // 使用异步的 writeFile，让服务器在写入文件的同时可以继续处理其他请求
+  fs.writeFile(DATA_FILE, dataToWrite, "utf8", (err) => {
+    isWriting = false; // 写入完成，释放锁
+    if (err) {
+      console.error("【错误】异步保存数据到本地失败:", err);
+    }
+    // 如果在写入期间有新的保存请求，则立即开始下一次写入
+    if (needsWriteAgain) {
+      needsWriteAgain = false;
+      saveData();
+    }
+  });
 }
 
 const userPool = new Map(); // 原有的内存 WebSocket 池
+
 // 存储任务执行结果
 const taskResults = new Map();
+
+// ==== 架构优化 1/4：引入前端 Web 专属的实时推送池 ====
+const webClients = new Set();
+function broadcastToWeb(type, payload) {
+  const msg = JSON.stringify({ type, payload });
+  for (const client of webClients) {
+    if (client.readyState === WebSocket.OPEN) {
+      client.send(msg);
+    }
+  }
+}
 
 
 // ================= HTTP 接口：处理前端的数据请求 =================
@@ -405,7 +436,7 @@ const axios = require('axios'); // 使用 axios 替换 fetch 增强网络稳定�
 async function executeWebhooks(webhooks, title, contentText, contentHtml, wsClient, msgId, extOpts = {}) {
     if (!webhooks || !Array.isArray(webhooks)) return;
     
-    console.log(`\n[引擎启动] 任务ID: ${msgId} | 即将分发至 ${webhooks.length} 个渠道`);
+    console.log(`\n[${new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}] [引擎启动] 任务ID: ${msgId} | 即将分发至 ${webhooks.length} 个渠道`);
 
     // 使用 Promise.all 并发极速下发所有渠道，极大提升多渠道推送速度
     const promises = webhooks.map(async (hook) => {
@@ -486,11 +517,11 @@ async function executeWebhooks(webhooks, title, contentText, contentHtml, wsClie
         // 尝试最多两次
         while (attempt <= 2 && !pushSuccess) {
             try {
-                console.log(`[推送尝试 ${attempt}/2] -> ${safeUrl}`);
+                console.log(`[${new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}] [推送尝试 ${attempt}/2] -> ${safeUrl}`);
                 const response = await axios({ url: url, method: options.method, headers: options.headers, data: options.data, timeout: 15000 });
                 
                 if (response.status >= 200 && response.status < 400) {
-                    console.log(`[✅ 推送成功] -> ${safeUrl} | 状态码: ${response.status}`);
+                    console.log(`[${new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}] [✅ 推送成功] -> ${safeUrl} | 状态码: ${response.status}`);
                     pushSuccess = true;
                 } else {
                     console.error(`[⚠️ 推送异常] -> ${safeUrl} | 状态码: ${response.status} - 尝试重推`);
@@ -511,7 +542,7 @@ async function executeWebhooks(webhooks, title, contentText, contentHtml, wsClie
                 url: hook.url, // 用原始配置的URL对应设备端的映射
                 success: pushSuccess
             }));
-            console.log(`[ACK 下发] 已告知设备端: ${hook.url} 结果: ${pushSuccess ? "成功" : "彻底失败，交由设备兜底"}`);
+            console.log(`[${new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}] [ACK 下发] 已告知设备端: ${hook.url} 结果: ${pushSuccess ? "成功" : "彻底失败，交由设备兜底"}`);
         }
     });
 
@@ -535,6 +566,11 @@ wss.on("connection", (ws) => {
       const data = JSON.parse(message.toString());
 
       switch (data.type) {
+        case "web_client_login":
+          // 标记该连接为前端网页端（Vue），并加入推送池
+          webClients.add(ws);
+          break;
+
         case "online":
           if (data.phone && data.imei && data.config) {
              // 1. 将 WebSocket 实例加入内存池，这是接收下发任务和判定在线的核心
@@ -556,6 +592,14 @@ wss.on("connection", (ws) => {
              
              saveData(); // 持久化保存
              console.log(`[同步完成] 设备 ${data.imei} 上线且全量配置已更新`);
+
+             // ==== 架构优化：向前端推送设备已上线状态 ====
+             broadcastToWeb("device_status", { 
+                 imei: data.imei, 
+                 phone: data.phone, 
+                 connected: true,
+                 lastSeen: deviceData[data.imei].lastSeen
+             });
           }
           break;
           
@@ -570,7 +614,7 @@ wss.on("connection", (ws) => {
           // 收到事件后，立刻下发收到信号，取消设备端的 3 秒全量兜底定时器
           ws.send(JSON.stringify({ type: "push_ack", msg_id: data.msg_id, success: true }));
 
-          console.log(`\n[事件处理] 收到设备原始事件上报 - IMEI: ${eventImei}, 事件类型: ${data.event}`);
+          console.log(`\n[${new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}] [事件处理] 收到设备原始事件上报 - IMEI: ${eventImei}, 事件类型: ${data.event}`);
           const device = deviceData[eventImei];
           if (!device || !device.config) {
               console.log(`[事件拦截] 找不到设备或配置 - IMEI: ${eventImei}`);
@@ -580,36 +624,8 @@ wss.on("connection", (ws) => {
           let title = "设备通知", cText = "", cHtml = "";
 
           if (data.event === "sms") {
-              const smsText = data.data.text || "";
-              const sender = data.data.phone || "未知号码";
-              const myNum = device.phone || "未知号码";
-
-              const { isVerify, code } = extractSmsContent(smsText, device.config);
-
-              if (!isVerify && device.config.FORWARD_NORMAL_SMS === false) {
-                  console.log(`[短信拦截] 普通短信已设为不转发: ${smsText.substring(0, 15)}...`);
-                  break;
-              }
-
-          // 取消所有 HTML 标签修饰，使用最纯净的格式，仅用 <br> 替代 \n 适配 PushPlus 等 HTML 渠道
-          const extractedContent = isVerify ? code : smsText;
-
-              const fmtObj = {
-                  fmt0_text: `${smsText}\n\n发件号码: ${sender}\n\n接收时间: ${timeStr}\n\n#SMS`,
-              fmt0_html: `${smsText.replace(/\n/g, '<br>')}<br><br>发件号码: ${sender}<br><br>接收时间: ${timeStr}<br><br>#SMS`,
-              fmt1_text: `${extractedContent}\n${myNum}`,
-              fmt1_html: `${extractedContent.replace(/\n/g, '<br>')}<br>${myNum}`,
-              fmt2_text: `${extractedContent}`,
-              fmt2_html: `${extractedContent.replace(/\n/g, '<br>')}`
-              };
-
-              if (typeof executeWebhooks === "function") {
-              // 这里传 sender 作为基础 title，里面 executeWebhooks 会按渠道重写
-              executeWebhooks(device.config.webhooks, sender, null, null, ws, data.msg_id, {
-                  isSms: true, fmtObj, fmt2Channels: device.config.FORMAT2_CHANNELS || [],
-                  isVerify: isVerify, code: code, sender: sender
-                  });
-              }
+              // ==== 流程优化：该事件已在 sms_report 阶段抢先处理，此处仅打印日志并忽略，防止重复推送 ====
+              console.log(`[${new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}] [流程优化] 忽略来自设备端的 [event:sms] 推送请求，因其已在 [sms_report] 阶段被抢先处理。`);
           } else if (data.event === "call") {
               const myNum = device.phone || "未知号码";
               title = "来电通知";
@@ -665,6 +681,12 @@ wss.on("connection", (ws) => {
             }
             saveData();
             console.log(`[成功] 已保存来电记录 - 号码: ${data.caller || data.phone || "未知号码"}`);
+            
+            // ==== 架构优化 2/4：向前端推送来电，实现页面无刷新实时响应 ====
+            broadcastToWeb("new_call", deviceData[callImei].callHistory[deviceData[callImei].callHistory.length - 1]);
+            if (data.msg_id) {
+               ws.send(JSON.stringify({ type: "ack", msg_id: data.msg_id })); // 触发设备端丢弃队列缓存
+            }
           }
           break;
 
@@ -676,13 +698,14 @@ wss.on("connection", (ws) => {
             // 检查是否已经存在该 msg_id（防止重复插入）
             const exists = deviceData[data.imei].smsHistory.find(s => s.msg_id === msgId);
             if (!exists) {
-              deviceData[data.imei].smsHistory.push({
+              const newSms = {
                 msg_id: msgId,
                 receiver: data.receiver || deviceData[data.imei].phone,
                 sender: data.sender,
                 content: data.content,
                 time: data.time || new Date().toLocaleString()
-              });
+              };
+              deviceData[data.imei].smsHistory.push(newSms);
               
               // （可选）只保留最近的2000条记录，防止文件无限变大
               if (deviceData[data.imei].smsHistory.length > 2000) {
@@ -690,7 +713,47 @@ wss.on("connection", (ws) => {
               }
               
               saveData(); // 写入本地文件
-              console.log(`收到新短信并已保存 - IMEI: ${data.imei}`);
+              console.log(`[${new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}] 收到新短信并已保存 - IMEI: ${data.imei}, Phone: ${deviceData[data.imei].phone}`);
+              
+              // ==== 架构优化 3/4：向前端推送短信，实现秒级展示 ====
+              broadcastToWeb("new_sms", newSms);
+
+              // ==== 流程优化：收到短信后，不再等待设备二次上报 event，立即触发 Webhook 推送 ====
+              const device = deviceData[data.imei];
+              if (device && device.config && device.config.webhooks) {
+                  console.log(`[${new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}] [流程优化] 收到短信后立即触发 Webhook - IMEI: ${data.imei}, Phone: ${deviceData[data.imei].phone}`);
+                  const timeStr = new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' });
+                  const smsText = data.content || "";
+                  const sender = data.sender || "未知号码";
+                  const myNum = device.phone || "未知号码";
+
+                  const { isVerify, code } = extractSmsContent(smsText, device.config);
+
+                  if (!isVerify && device.config.FORWARD_NORMAL_SMS === false) {
+                      console.log(`[短信拦截] 普通短信已设为不转发: ${smsText.substring(0, 15)}...`);
+                  } else {
+                      const extractedContent = isVerify ? code : smsText;
+                      const fmtObj = {
+                          fmt0_text: `${smsText}\n\n发件号码: ${sender}\n\n接收时间: ${timeStr}\n\n#SMS`,
+                          fmt0_html: `${smsText.replace(/\n/g, '<br>')}<br><br>发件号码: ${sender}<br><br>接收时间: ${timeStr}<br><br>#SMS`,
+                          fmt1_text: `${extractedContent}\n${myNum}`,
+                          fmt1_html: `${extractedContent.replace(/\n/g, '<br>')}<br>${myNum}`,
+                          fmt2_text: `${extractedContent}`,
+                          fmt2_html: `${extractedContent.replace(/\n/g, '<br>')}`
+                      };
+
+                      if (typeof executeWebhooks === "function") {
+                          executeWebhooks(device.config.webhooks, sender, null, null, ws, msgId, {
+                              isSms: true, fmtObj, fmt2Channels: device.config.FORMAT2_CHANNELS || [],
+                              isVerify: isVerify, code: code, sender: sender
+                          });
+                      }
+                  }
+              }
+
+              if (data.msg_id) {
+                 ws.send(JSON.stringify({ type: "ack", msg_id: data.msg_id })); // 明确确认，防止设备重发
+              }
             }
           }
           break;
@@ -784,12 +847,15 @@ wss.on("connection", (ws) => {
         if (deviceData[imei]) {
             deviceData[imei].connected = false; // 标记离线
             saveData(); // <--- 写入本地文件
+            broadcastToWeb("device_status", { imei, connected: false });
         }
         console.log(`用户已断开连接 - IMEI: ${imei}`);
         break;
       }
     }
   });
+
+  ws.on("close", () => webClients.delete(ws)); // 清理前端断开的连接
 
   // 发送欢迎消息
   ws.send(
@@ -1062,6 +1128,11 @@ const uploadHandler = async (req, res) => {
                     targetRecord.isVerifyCode = isVerifyCode;
                     saveData();
                     console.log(`[成功] 极速翻译完成: ${translatedText}`);
+
+                    // ==== 架构优化 4/4：极速翻译完成后通知前端立刻渲染文字 ====
+                    if (typeof broadcastToWeb === "function") {
+                        broadcastToWeb("new_record", targetRecord);
+                    }
                 }
             }
 

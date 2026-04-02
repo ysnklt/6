@@ -251,8 +251,11 @@ end
 local pending_events = {}
 sys.subscribe("WS_PUSH_SUCCESS", function(msg_id)
     if pending_events[msg_id] then
-        sys.timerStop(pending_events[msg_id].timer_id)
-        pending_events[msg_id] = nil
+        if pending_events[msg_id].timer_id then
+            sys.timerStop(pending_events[msg_id].timer_id)
+        end
+        -- 采用状态标记，防止协程竞争导致空指针
+        pending_events[msg_id].acked = true
         log.info("WS", "收到服务端确认，已取消本地 3 秒设备直推, ID: " .. tostring(msg_id))
     end
 end)
@@ -263,6 +266,21 @@ function send_raw_event(event_name, event_data)
     -- 它确保消息总是先进入本地队列，然后尝试通过服务器推送。
     -- util_notify.lua 中的 poll() 函数会根据服务器的ACK回执来决定是丢弃本地消息（防止重复）还是执行本地推送（兜底）。
 
+    local msg_id = tostring(rtos.tick()) .. tostring(math.random(1000, 9999))
+    _G.ws_pending_event_id = msg_id
+
+    -- ==== 极致优化 3：第一时间上报 event，把沉重的正则与组装运算扔进后台 ====
+    if _G.ws_connected then
+        log.info("WS", "服务端已连接，极速上报原始事件: " .. event_name .. ", ID: " .. msg_id)
+        local payload = { type = "event", msg_id = msg_id, imei = misc.getImei(), event = event_name, data = event_data }
+        ws_instance:send(json.encode(payload), true)
+        
+        -- 先占位，防止 Node.js 光速秒回 ACK 时导致下标找不到
+        pending_events[msg_id] = { acked = false }
+    end
+
+    -- 开启异步后台协程，慢慢准备本地兜底可能会用到的复杂消息体
+    sys.taskInit(function()
     -- 步骤 1: 根据事件类型，准备用于本地推送的消息体。
     local msg_for_local_queue
     if event_name == "call" then
@@ -272,10 +290,12 @@ function send_raw_event(event_name, event_data)
         -- 对于短信，调用格式化工具来获取标准对象
         local date = os.date("*t")
         local datetime = string.format("%d-%02d-%02d %02d:%02d:%02d", date.year, date.month, date.day, date.hour, date.min, date.sec)
+        -- 此处的 process_sms 包含极其耗时的正则提取逻辑，不再阻塞主线程
         local should_forward, fmt_obj = util_format.process_sms(event_data.phone, event_data.text, datetime)
         
         if not should_forward then
             log.info("WS", "短信不满足转发条件，已拦截，不触发任何通知")
+            pending_events[msg_id] = nil
             return -- 终止此事件的所有处理
         end
         msg_for_local_queue = fmt_obj
@@ -287,28 +307,29 @@ function send_raw_event(event_name, event_data)
     -- 如果没有可通知的消息（例如，被过滤的短信），则退出
     if not msg_for_local_queue then return end
 
-    -- 步骤 2: 为此事件创建一个唯一的ID，用于关联服务器推送和本地兜底任务
-    local msg_id = tostring(rtos.tick()) .. tostring(math.random(1000, 9999))
-    _G.ws_pending_event_id = msg_id
-
-    -- 步骤 3: 如果WebSocket已连接，上报事件并启动 3 秒确认倒计时
     if _G.ws_connected then
-        log.info("WS", "服务端已连接，上报原始事件: " .. event_name .. ", ID: " .. msg_id)
-        local payload = { type = "event", msg_id = msg_id, imei = misc.getImei(), event = event_name, data = event_data }
-        ws_instance:send(json.encode(payload), true)
-        
+        -- 如果在这几百毫秒的后台计算期间，Node.js 已经光速回复了 ACK，则直接清理垃圾，不用等3秒
+        if pending_events[msg_id] and pending_events[msg_id].acked then
+            log.info("WS", "Node 服务端已光速确认，跳过本地 3 秒兜底等待, ID: " .. tostring(msg_id))
+            pending_events[msg_id] = nil
+            return
+        end
+
         -- 启动 3 秒超时定时器，如果 3 秒内没收到成功 ACK，触发设备端直推
         local timer_id = sys.timerStart(function()
             log.warn("WS", "服务端 3 秒内未确认，触发本地设备直推, ID: " .. msg_id)
             util_notify.add(msg_for_local_queue)
             pending_events[msg_id] = nil
         end, 3000)
-        pending_events[msg_id] = { timer_id = timer_id }
+        if pending_events[msg_id] then
+            pending_events[msg_id].timer_id = timer_id
+        end
     else
         -- 步骤 4: 没有网络连接，立刻走本地原生推送
         log.warn("WS", "服务端未连接，将由设备端兜底推送, ID: " .. msg_id)
         util_notify.add(msg_for_local_queue)
     end
+    end)
 end
 return { 
     start = startWebSocket,

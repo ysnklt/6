@@ -36,23 +36,62 @@ const calendarRef = ref<any>(null)
 const isManageMode = ref(false)
 const selectedIds = ref<string[]>([])
 
+let ws: WebSocket | null = null;
+
 onMounted(() => {
-  const deviceStr = route.query.device as string
-  if (deviceStr) {
-    const device = JSON.parse(deviceStr)
-    deviceImei.value = device.imei
-    devicePhone.value = device.phone
-    fetchHistoryCall()
+  // ==== 优化：避免 JSON.stringify 传参 ====
+  if (route.query.imei) {
+    deviceImei.value = route.query.imei as string;
+    devicePhone.value = (route.query.phone as string) || '';
+  } else {
+    const deviceStr = route.query.device as string
+    if (deviceStr) {
+      try {
+        const device = JSON.parse(deviceStr)
+        deviceImei.value = device.imei
+        devicePhone.value = device.phone
+      } catch (error) {
+        console.error("设备参数解析异常", error)
+      }
+    }
   }
+  fetchHistoryCall()
 
   nextTick(() => {
     updateFixedStyle()
     window.addEventListener('resize', updateFixedStyle)
   })
+
+  initWebSocket();
 })
+
+const initWebSocket = () => {
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const wsUrl = `${protocol}//${window.location.host}/websocket`;
+  ws = new WebSocket(wsUrl);
+  
+  ws.onopen = () => {
+    ws?.send(JSON.stringify({ type: 'web_client_login' }));
+  };
+  
+  ws.onmessage = (event) => {
+    try {
+      const res = JSON.parse(event.data);
+      // 当收到对应设备的新来电推送时，直接插入列表头部
+      if (res.type === 'new_call' && res.payload) {
+        if (!devicePhone.value || res.payload.receiver === devicePhone.value || !res.payload.receiver) {
+          list.value.unshift({ ...res.payload });
+        }
+      }
+    } catch (e) {
+      // 忽略解析错误
+    }
+  };
+};
 
 onUnmounted(() => {
   window.removeEventListener('resize', updateFixedStyle)
+  if (ws) ws.close()
 })
 
 async function fetchHistoryCall() {

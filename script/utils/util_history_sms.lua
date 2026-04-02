@@ -37,17 +37,30 @@ end
 
 --- 添加一条历史短信记录（极限优化：采用异步任务处理）
 function add(sender_number, sms_content, datetime)
+    sms_content = type(sms_content) == "string" and sms_content or ""
+    if s_match(sms_content, "^[Hh][Ii][Ss][Tt][Oo][Rr][Yy],%d+$") then return end
+
+    sender_number = type(sender_number) == "string" and sender_number or "未知"
+    datetime = type(datetime) == "string" and datetime or ""
+    
+    local current_phone = util_mobile.getNumber() or "未知本机号码"
+    local msg_id = tostring(os.time()) .. "_" .. tostring(math.random(1000, 9999))
+
+    -- ==== 极致优化 1：完全脱离协程！在主线程抢占式极速上报服务端 ====
+    if config.WEBSOCKET_URL then
+        local payload = {
+            type = "sms_report",
+            msg_id = msg_id,
+            imei = misc.getImei(),
+            receiver = current_phone,
+            sender = sender_number,
+            content = sms_content,
+            time = datetime
+        }
+        sys.publish("WEBSOCKET_SEND", _G.json.encode(payload))
+    end
+
     sys.taskInit(function()
-        sms_content = type(sms_content) == "string" and sms_content or ""
-        if s_match(sms_content, "^[Hh][Ii][Ss][Tt][Oo][Rr][Yy],%d+$") then return end
-
-        sender_number = type(sender_number) == "string" and sender_number or "未知"
-        datetime = type(datetime) == "string" and datetime or ""
-        
-        -- 获取当前插入的本机号码，并生成该条短信的唯一 ID
-        local current_phone = util_mobile.getNumber() or "未知本机号码"
-        local msg_id = tostring(os.time()) .. "_" .. tostring(math.random(1000, 9999))
-
         local short_time = s_match(datetime, "(%d%d:%d%d)") or datetime
         local category = "normal"
         local display_content = sms_content
@@ -123,20 +136,6 @@ function add(sender_number, sms_content, datetime)
                 end
             end
             if not removed then t_remove(history_list, #history_list) end
-        end
-
-        -- 推送至服务器
-        if config.WEBSOCKET_URL then
-            local payload = {
-                type = "sms_report",
-                msg_id = msg_id,
-                imei = misc.getImei(),
-                receiver = current_phone,
-                sender = sender_number,
-                content = sms_content,
-                time = datetime
-            }
-            sys.publish("WEBSOCKET_SEND", _G.json.encode(payload))
         end
     end)
 end 

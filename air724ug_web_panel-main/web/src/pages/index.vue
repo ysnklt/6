@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { showToast } from 'vant'
 import request from '@/utils/request'
 import { useRouter } from 'vue-router'
@@ -16,6 +16,8 @@ const loading = ref(false)
 const refreshing = ref(false)
 const router = useRouter()
 const searchQuery = ref('')
+
+let ws: WebSocket | null = null;
 
 // 过滤后的设备列表
 const filteredDevices = computed(() => {
@@ -61,8 +63,44 @@ function onRefresh() {
   fetchDeviceList(true)
 }
 
+const initWebSocket = () => {
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const wsUrl = `${protocol}//${window.location.host}/websocket`;
+  ws = new WebSocket(wsUrl);
+  
+  ws.onopen = () => {
+    ws?.send(JSON.stringify({ type: 'web_client_login' }));
+  };
+  
+  ws.onmessage = (event) => {
+    try {
+      const res = JSON.parse(event.data);
+      // 监听设备状态变更
+      if (res.type === 'device_status' && res.payload) {
+        const { imei, connected, phone, lastSeen } = res.payload;
+        const idx = deviceList.value.findIndex(d => d.imei === imei);
+        if (idx !== -1) {
+          deviceList.value[idx].connected = connected;
+          if (phone) deviceList.value[idx].phone = phone;
+          if (lastSeen) deviceList.value[idx].lastSeen = lastSeen;
+        } else {
+          // 如果是列表中不存在的新设备上线，直接重新拉取一次列表
+          fetchDeviceList();
+        }
+      }
+    } catch (e) {
+      // 解析错误忽略
+    }
+  };
+};
+
 onMounted(() => {
   fetchDeviceList()
+  initWebSocket()
+})
+
+onUnmounted(() => {
+  if (ws) ws.close()
 })
 </script>
 

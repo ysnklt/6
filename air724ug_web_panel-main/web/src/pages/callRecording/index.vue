@@ -39,6 +39,9 @@ const calendarRef = ref<any>(null)
 const isManageMode = ref(false)
 const selectedIds = ref<string[]>([])
 
+// ==== 解决找不到名称 "ws" 的报错 ====
+let ws: WebSocket | null = null;
+
 // ==== 增强版音频播放控制 (支持放大4倍与提取精确时长) ====
 const audioPlayer = ref<HTMLAudioElement | null>(null)
 const playingId = ref<string | null>(null)
@@ -152,11 +155,21 @@ const openDynamicWindow = async () => {
 }
 
 onMounted(() => {
-  const deviceStr = route.query.device as string
-  if (deviceStr) {
-    const device = JSON.parse(deviceStr)
-    deviceImei.value = device.imei
-    devicePhone.value = device.phone
+  // ==== 优化：避免 JSON.stringify 传参，降低路由开销及异常概率 ====
+  if (route.query.imei) {
+    deviceImei.value = route.query.imei as string;
+    devicePhone.value = (route.query.phone as string) || '';
+  } else {
+    const deviceStr = route.query.device as string
+    if (deviceStr) {
+      try {
+        const device = JSON.parse(deviceStr)
+        deviceImei.value = device.imei
+        devicePhone.value = device.phone
+      } catch (error) {
+        console.error("设备参数解析异常", error)
+      }
+    }
   }
   
   fetchDeviceConfig() // 获取动态关键词配置
@@ -166,10 +179,41 @@ onMounted(() => {
     updateFixedStyle()
     window.addEventListener('resize', updateFixedStyle)
   })
+
+  // ==== 优化：建立 WebSocket 通道，改 "拉模式" 为 "推模式" ====
+  initWebSocket();
 })
+
+const initWebSocket = () => {
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const wsUrl = `${protocol}//${window.location.host}/websocket`;
+  ws = new WebSocket(wsUrl);
+  
+  ws.onopen = () => {
+    ws?.send(JSON.stringify({ type: 'web_client_login' })); // 注册为前端推送客户端
+  };
+  
+  ws.onmessage = (event) => {
+    try {
+      const res = JSON.parse(event.data);
+      // 当有新录音或录音极速翻译完成时，直接更新本地状态，无需再次 HTTP 抓取
+      if (res.type === 'new_record' && res.payload) {
+        const idx = list.value.findIndex(item => item.record_id === res.payload.record_id);
+        if (idx !== -1) {
+          list.value[idx] = { ...list.value[idx], ...res.payload }; // 更新翻译内容
+        } else {
+          list.value.unshift({ ...res.payload, expanded: false, inBlacklist: false }); // 插入新记录
+        }
+      }
+    } catch (e) {
+      // 忽略解析错误
+    }
+  };
+};
 
 onUnmounted(() => {
   window.removeEventListener('resize', updateFixedStyle)
+  if (ws) ws.close()
 })
 
 // ==== 接入真实服务端数据 ====
